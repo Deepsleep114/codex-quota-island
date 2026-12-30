@@ -1,0 +1,13 @@
+/dist/
+/node_modules/
+.env
+.env.*
+*.exe
+*.lnk
+*.zip
+*.log
+*.jsonl
+*.sqlite*
+*.tmp
+*.bak
+observations-v1.json
