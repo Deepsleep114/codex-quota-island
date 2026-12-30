@@ -11,3 +11,8 @@
 *.tmp
 *.bak
 observations-v1.json
+auth.json
+*.pem
+*.key
+*.pfx
+*.p12
