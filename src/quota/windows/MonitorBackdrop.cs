@@ -16,18 +16,27 @@ namespace WceQuota {
   internal sealed class MonitorBackdrop : IDisposable {
     [StructLayout(LayoutKind.Sequential)] struct Box {public int left,top,right,bottom;}
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out Box rect);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr BeginDeferWindowPos(int count);
+    [DllImport("user32.dll")] static extern IntPtr DeferWindowPos(IntPtr batch,IntPtr hwnd,IntPtr after,int x,int y,int w,int h,uint flags);
+    [DllImport("user32.dll")] static extern bool EndDeferWindowPos(IntPtr batch);
+    [DllImport("dwmapi.dll")] static extern int DwmFlush();
     readonly GlassWindow owner;
     readonly JavaScriptSerializer json=new JavaScriptSerializer();
     readonly Process child;
     readonly DispatcherTimer safety=new DispatcherTimer();
     readonly IntPtr handle;
-    readonly Action failed;
+    readonly Action failed,present;
+    IntPtr surface;
+    int generation;
+    string id;
     bool ready,closed,queued;
     string curveKey;
     object[][] commands;
     internal bool Attached {get;private set;}
-    internal MonitorBackdrop(GlassWindow window,Action fail){
-      owner=window;failed=fail;
+    internal MonitorBackdrop(GlassWindow window,Action fail,Action onReady){
+      owner=window;failed=fail;present=onReady;
       handle=new WindowInteropHelper(owner).Handle;
       var helper=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"app","TokenMonitor.DockBackdrop.exe");
       if(handle==IntPtr.Zero||!File.Exists(helper))throw new InvalidOperationException("No backdrop helper");
@@ -47,16 +56,43 @@ namespace WceQuota {
       child.Exited+=(s,e)=>Dispatch(Fail);
       try {
         child.Start();child.BeginOutputReadLine();child.BeginErrorReadLine();
-        safety.Interval=TimeSpan.FromSeconds(6);
-        safety.Tick+=(s,e)=>{if(!Attached)Fail();else safety.Stop();};
-        safety.Start();
+        safety.Interval=TimeSpan.FromMilliseconds(1500);
+        safety.Tick+=(s,e)=>{if(id!=null&&!Attached)Fail();};
       }catch{Dispose();throw;}
     }
-    void Dispatch(Action f){
+    // Each opening has its own surface. A late acknowledgement or frame from
+    // the previous opening must never put the popup back on screen.
+    internal void Resume(){
+      if(id==null){id="quota-"+(++generation).ToString(CultureInfo.InvariantCulture);safety.Start();}
+      Update();
+    }
+    internal void Pause(){
+      string previous=id;
+      id=null;surface=IntPtr.Zero;Attached=false;safety.Stop();
+      if(closed||previous==null||!ready)return;
+      try{child.StandardInput.WriteLine(json.Serialize(new {op="dispose",id=previous}));}
+      catch{Fail();}
+    }
+    // Keep the foreground's Z-order and the helper directly below it.
+    // Both top-level HWNDs move into (or out of) view in one Win32 batch.
+    internal bool MovePair(int x,int y){
+      uint pid;
+      if(!Attached||surface==IntPtr.Zero||GetWindowThreadProcessId(surface,out pid)==0||
+         pid!=child.Id||!IsWindowVisible(surface))return false;
+      const uint noSize=1,noZOrder=4,noActivate=0x10,noOwnerZOrder=0x200;
+      const uint flags=noSize|noActivate|noOwnerZOrder;
+      var batch=BeginDeferWindowPos(2);
+      if(batch!=IntPtr.Zero)batch=DeferWindowPos(batch,handle,IntPtr.Zero,x,y,0,0,flags|noZOrder);
+      if(batch!=IntPtr.Zero)batch=DeferWindowPos(batch,surface,handle,x,y,0,0,flags);
+      return batch!=IntPtr.Zero&&EndDeferWindowPos(batch);
+    }
+    void Dispatch(Action f,DispatcherPriority priority=DispatcherPriority.Normal){
       if(!owner.Dispatcher.HasShutdownStarted)
-        owner.Dispatcher.BeginInvoke(new Action(()=>{if(!closed)f();}));
+        owner.Dispatcher.BeginInvoke(priority,new Action(()=>{if(!closed)f();}));
     }
     class Answer {
+      public string id{get;set;}
+      public string hwnd{get;set;}
       public string type{get;set;}
       public int protocol{get;set;}
     }
@@ -64,16 +100,30 @@ namespace WceQuota {
       try{
         var a=json.Deserialize<Answer>(raw);
         if(a.type=="ready"&&a.protocol==1){ready=true;Update();}
-        else if(a.type=="attached"){Attached=true;safety.Stop();}
+        else if(a.type=="attached"){
+          if(id==null||a.id!=id)return;
+          surface=new IntPtr(long.Parse(a.hwnd,CultureInfo.InvariantCulture));
+          // "attached" means the helper created the surface. Wait for a
+          // composition pass off the UI thread and let WPF finish layout.
+          System.Threading.ThreadPool.QueueUserWorkItem(_=>{
+            int hr;
+            try{hr=DwmFlush();}catch{hr=-1;}
+            Dispatch(()=>{
+              if(id!=a.id||!owner.IsVisible)return;
+              if(hr<0){Fail();return;}
+              Attached=true;safety.Stop();present();
+            },DispatcherPriority.Loaded);
+          });
+        }
         else Fail();
       }catch{Fail();}
     }
-    void Fail(){if(!closed){Dispose();failed();}}
+    void Fail(){if(!closed){Close(true);failed();}}
     internal void Update(){
-      if(!ready||closed||queued)return;
+      if(!ready||closed||queued||id==null)return;
       queued=true;
       owner.Dispatcher.BeginInvoke(DispatcherPriority.Render,new Action(()=>{
-        queued=false;if(!closed)Sync();
+        queued=false;if(!closed&&id!=null)Sync();
       }));
     }
     static object[][] Outline(double w,double h,double r){
@@ -96,16 +146,22 @@ namespace WceQuota {
         double radius=(owner.Expanded?28:26)*k;
         string key=w+"-"+h+"-"+radius.ToString("F2",CultureInfo.InvariantCulture);
         if(key!=curveKey){commands=Outline(w,h,radius);curveKey=key;}
-        var update=new {op="update",id="quota",hwnd=handle.ToInt64().ToString(CultureInfo.InvariantCulture),
+        var update=new {op="update",id=id,hwnd=handle.ToInt64().ToString(CultureInfo.InvariantCulture),
           x=bounds.left,y=bounds.top,width=w,height=h,shapeKey=key,commands=commands,
           opacity=owner.IsVisible?owner.BackdropStrength:0};
         child.StandardInput.WriteLine(json.Serialize(update));child.StandardInput.Flush();
       }catch{Fail();}
     }
-    public void Dispose(){
+    public void Dispose(){Close(false);}
+    void Close(bool failedStartup){
       if(closed)return;
       closed=true;Attached=false;safety.Stop();
       try{child.StandardInput.Close();}catch{}
+      // A stalled helper must not delay presentation of the fallback.
+      if(failedStartup)System.Threading.ThreadPool.QueueUserWorkItem(_=>Reap());
+      else Reap();
+    }
+    void Reap(){
       try{if(!child.WaitForExit(700)&&!child.HasExited)child.Kill();}catch{}
       child.Dispose();
     }

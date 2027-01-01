@@ -18,6 +18,11 @@ class OpticalCheck {
     timer.Start();Dispatcher.PushFrame(loop);
   }
   static void Test(bool ok,string why){if(!ok)throw new Exception(why);}
+  static void Staged(GlassWindow w){
+    var edge=w.PointToScreen(new Point(w.Width,0));
+    Test(w.IsVisible&&!w.HasBackdrop&&!w.HasRefraction&&
+      edge.X<=System.Windows.Forms.SystemInformation.VirtualScreen.Left,"foreground exposed before first backdrop");
+  }
   static bool Sample(GlassWindow window,bool red){
     var field=typeof(GlassWindow).GetField("lens",BindingFlags.Instance|BindingFlags.NonPublic);
     var lens=(LocalLens)field.GetValue(window);
@@ -37,14 +42,14 @@ class OpticalCheck {
     bg.Left=work.Left+80;bg.Top=work.Top+90;bg.Show();
     var w=new GlassWindow(true,x=>{},()=>{},true,()=>Console.WriteLine("fallback"));
     try{
-      w.Owner=bg;w.Left=bg.Left+24;w.Top=bg.Top+37;w.Show();Delay(1150);
+      w.Owner=bg;w.Left=bg.Left+24;w.Top=bg.Top+37;w.SetShown(true);Staged(w);Delay(1150);
       Console.WriteLine("backdrop="+w.HasBackdrop+" lens="+w.HasRefraction+" red="+Sample(w,true));
       Test(w.HasBackdrop,"token-monitor-background");
       Test(w.HasRefraction&&Sample(w,true),"background-red");
       bg.Background=Brushes.RoyalBlue;Delay(740);
       Console.WriteLine("blue="+Sample(w,false));Test(Sample(w,false),"background-blue");
       w.SetShown(false);Delay(150);Test(!w.HasRefraction&&!w.HasBackdrop,"pause");
-      w.SetShown(true);Delay(950);Test(w.HasRefraction&&w.HasBackdrop,"resume");
+      w.SetShown(true);Staged(w);Delay(950);Test(w.HasRefraction&&w.HasBackdrop&&Sample(w,false),"resume");
       w.Finish(4);Delay(180);Test(!w.HasRefraction&&w.HasBackdrop,"host-only");
       w.Finish(0);Delay(80);Test(!w.HasRefraction&&!w.HasBackdrop,"off");
       w.SetShown(false);bg.Hide();
@@ -53,16 +58,28 @@ class OpticalCheck {
         Test(!popup.IsVisible&&!popup.HasRefraction&&!popup.HasBackdrop,"quiet before click");
         var scale=VisualTreeHelper.GetDpi(bg).DpiScaleX;
         int x=(int)(work.Right*scale-190),y=(int)(work.Top*scale+70);
-        popup.PopupAt(x,y);
+        popup.PopupAt(x-50,y+25);Staged(popup);
+        popup.PopupAt(x,y);Staged(popup);
         Delay(900);Test(popup.Expanded&&popup.IsVisible&&popup.HasBackdrop&&popup.HasRefraction,"button popup");
         var edge=popup.PointToScreen(new Point(popup.Width,0));
         Console.WriteLine("popup placement delta "+Math.Abs(x-edge.X)+" "+Math.Abs(y-edge.Y));
         Test(Math.Abs(x-edge.X)<2&&Math.Abs(y-edge.Y)<2,"button anchor");
         popup.SetShown(false);Delay(160);
         Test(!popup.IsVisible&&!popup.HasRefraction&&!popup.HasBackdrop,"no idle material");
-        popup.PopupAt(x,y);Delay(790);Test(popup.IsVisible&&popup.HasBackdrop,"reopen");
+        popup.PopupAt(x,y);Staged(popup);popup.SetShown(false);Delay(100);
+        Test(!popup.IsVisible&&!popup.HasRefraction&&!popup.HasBackdrop,"cancel before attach");
+        for(int i=0;i<3;i++){
+          popup.PopupAt(x-20,y);Staged(popup);popup.SetShown(false);
+          popup.PopupAt(x,y);Staged(popup);Delay(320);
+          var at=popup.PointToScreen(new Point(popup.Width,0));
+          Test(popup.IsVisible&&popup.HasBackdrop&&Math.Abs(at.X-x)<2&&Math.Abs(at.Y-y)<2,"rapid reopen");
+          popup.SetShown(false);
+        }
+        popup.PopupAt(x,y);Staged(popup);popup.Finish(0);Delay(120);
+        Test(popup.IsVisible&&!popup.HasBackdrop&&!popup.HasRefraction&&
+          Math.Abs(popup.PointToScreen(new Point(popup.Width,0)).X-x)<2,"opt out while waiting");
       }finally{popup.Shutdown();}
-      Console.WriteLine("OK live background, hide, resume, opt-out and title button popup");return 0;
+      Console.WriteLine("OK live background, first frame, cancel, re-anchor, rapid reopen, hide, resume and opt-out");return 0;
     }catch(Exception e){Console.WriteLine(e.Message);return 2;}
     finally{w.Shutdown();bg.Close();app.Shutdown();}
   }

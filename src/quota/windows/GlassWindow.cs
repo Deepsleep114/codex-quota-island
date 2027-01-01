@@ -71,6 +71,8 @@ namespace WceQuota {
     int finish=0;
     LocalLens lens;
     MonitorBackdrop backdrop;
+    readonly DispatcherTimer backdropIdle=new DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
+    Point? pendingPosition;
     bool materialFailed;
     internal bool HasBackdrop {get{return backdrop!=null&&backdrop.Attached;}}
     internal double BackdropStrength {get{return finish==4?1.0:open?.82:.64;}}
@@ -140,6 +142,7 @@ namespace WceQuota {
       var desk=SystemParameters.WorkArea;
       Left=desk.Right-Width-36;Top=desk.Top+62;
       restoreX=Left;restoreY=Top;
+      backdropIdle.Tick+=(s,e)=>StopBackdrop();
       SourceInitialized+=(s,e)=>{
         var src=HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
         if(src!=null)src.AddHook(OnMessage);
@@ -150,7 +153,7 @@ namespace WceQuota {
       Activated+=(s,e)=>{if(backdrop!=null)backdrop.Update();};
       IsVisibleChanged+=(s,e)=>{
         if(IsVisible){clock.Start();if(anchored)focusCheck.Start();SyncBackdrop();SyncLens();Repaint();send("show");View();}
-        else{StopLens();StopBackdrop();clock.Stop();focusCheck.Stop();leave.Stop();dwell.Stop();send("hide");}
+        else{StopLens();PauseBackdrop();clock.Stop();focusCheck.Stop();leave.Stop();dwell.Stop();send("hide");}
       };
       focusCheck.Interval=TimeSpan.FromMilliseconds(160);
       focusCheck.Tick+=(s,e)=>{
@@ -226,24 +229,53 @@ namespace WceQuota {
       }
       return VisualTreeHelper.GetDpi(this).DpiScaleX;
     }
-    void Constrain(){
+    Point Constrained(Point p){
       double k=Scale();
-      var center=new System.Drawing.Point((int)((Left+Width/2)*k),(int)((Top+Height/2)*k));
+      var center=new System.Drawing.Point((int)((p.X+Width/2)*k),(int)((p.Y+Height/2)*k));
       var area=Forms.Screen.FromPoint(center).WorkingArea;
-      Left=Math.Max(area.Left/k,Math.Min(Left,area.Right/k-Width));
-      Top=Math.Max(area.Top/k,Math.Min(Top,area.Bottom/k-Height));
+      return new Point(Math.Max(area.Left/k,Math.Min(p.X,area.Right/k-Width)),
+        Math.Max(area.Top/k,Math.Min(p.Y,area.Bottom/k-Height)));
+    }
+    void Constrain(){
+      var p=Constrained(pendingPosition??new Point(Left,Top));
+      if(pendingPosition.HasValue){pendingPosition=p;return;}
+      Left=p.X;Top=p.Y;
     }
     internal void Home(){
       if(anchored){SetShown(false);return;}
       Expand(false,false);
       var desk=SystemParameters.WorkArea;
-      Left=desk.Right-Width-36;Top=desk.Top+62;Constrain();
+      var home=Constrained(new Point(desk.Right-Width-36,desk.Top+62));
+      if(pendingPosition.HasValue){pendingPosition=home;return;}
+      Left=home.X;Top=home.Y;
       if(!IsVisible)SetShown(true);
     }
+    int StagingLeft(){
+      return Forms.SystemInformation.VirtualScreen.Left-(int)Math.Ceiling(FullWidth*Scale())-64;
+    }
+    bool NeedsBackdrop {get{return Opacity>0&&finish>=3&&!SystemParameters.HighContrast;}}
     internal void SetShown(bool show){
-      if(show){Show();Constrain();}
-      else if(anchored){if(IsVisible)Hide();}
-      else{Expand(false,false);Hide();}
+      if(show){
+        if(IsVisible||retiring)return;
+        new WindowInteropHelper(this).EnsureHandle();
+        Constrain();
+        // The helper follows the real, visible HWND. Let both render outside
+        // the virtual desktop until the matching backdrop frame is ready.
+        if(NeedsBackdrop&&!materialFailed){
+          pendingPosition=new Point(Left,Top);
+          Left=StagingLeft()/Scale();
+        }
+        Show();
+      }else if(IsVisible){
+        StopLens();
+        var position=pendingPosition??new Point(Left,Top);
+        if(HasBackdrop)backdrop.MovePair(StagingLeft(),0);
+        Hide();
+        if(!anchored&&!retiring){
+          Left=position.X;Top=position.Y;
+          Expand(false,false);
+        }
+      }
     }
     internal void PopupAt(int x,int y){
       if(!anchored||retiring)return;
@@ -253,13 +285,14 @@ namespace WceQuota {
         new WindowInteropHelper(this).EnsureHandle();
       }
       double k=Scale();
-      Left=x/k-Width;Top=y/k;
-      Constrain();
-      if(!IsVisible)Show();
+      var p=Constrained(new Point(x/k-Width,y/k));
+      if(pendingPosition.HasValue){pendingPosition=p;return;}
+      Left=p.X;Top=p.Y;
+      if(!IsVisible)SetShown(true);
       SetShape();Repaint();
     }
     internal void Shutdown(){
-      retiring=true;StopLens();StopBackdrop();frame=null;Close();
+      retiring=true;SetShown(false);StopLens();StopBackdrop();frame=null;Close();
     }
     void View(){
       send("view "+slot+" "+hours+" "+(open?"1":"0")+" "+selectedGroup[slot]);
@@ -353,15 +386,38 @@ namespace WceQuota {
         RenderingBias=RenderingBias.Quality};
     }
     internal void Flip(){autoInk=false;light=!light;SetInkShadow();Repaint();}
+    void PauseBackdrop(){
+      pendingPosition=null;
+      if(retiring||!anchored){StopBackdrop();return;}
+      // Drop the surface immediately. Rapid reopens can reuse the process.
+      if(backdrop!=null){backdropIdle.Start();backdrop.Pause();}
+    }
     void StopBackdrop(){
+      backdropIdle.Stop();
       if(backdrop!=null){backdrop.Dispose();backdrop=null;}
     }
+    void Present(){
+      if(!pendingPosition.HasValue||retiring||!IsVisible)return;
+      var p=Constrained(pendingPosition.Value);
+      pendingPosition=null;
+      double k=Scale();
+      if(!HasBackdrop||!backdrop.MovePair((int)Math.Round(p.X*k),(int)Math.Round(p.Y*k))){
+        if(HasBackdrop){materialFailed=true;StopBackdrop();Repaint();}
+        Left=p.X;Top=p.Y;
+      }
+      SyncLens();
+    }
+    void BackdropFailed(){
+      materialFailed=true;StopBackdrop();Repaint();Present();
+    }
     void SyncBackdrop(){
-      if(retiring||!IsVisible||Opacity<=0||finish<3||SystemParameters.HighContrast){StopBackdrop();return;}
+      if(retiring||!IsVisible||!NeedsBackdrop){StopBackdrop();Present();return;}
       if(materialFailed)return;
-      if(backdrop!=null){backdrop.Update();return;}
-      try{backdrop=new MonitorBackdrop(this,()=>{materialFailed=true;StopBackdrop();Repaint();});}
-      catch{materialFailed=true;}
+      backdropIdle.Stop();
+      try{
+        if(backdrop==null)backdrop=new MonitorBackdrop(this,BackdropFailed,Present);
+        backdrop.Resume();
+      }catch{BackdropFailed();}
     }
     void StopLens(){
       if(lens!=null){lens.Dispose();lens=null;plate.InvalidateVisual();}
@@ -370,7 +426,7 @@ namespace WceQuota {
       StopLens();finish=4;SyncBackdrop();Repaint();if(fallback!=null)fallback();
     }
     void SyncLens(){
-      if(retiring||!IsVisible||finish!=3||SystemParameters.HighContrast){StopLens();return;}
+      if(retiring||!IsVisible||pendingPosition.HasValue||finish!=3||SystemParameters.HighContrast){StopLens();return;}
       if(lens!=null||starting)return;
       if(new WindowInteropHelper(this).Handle==IntPtr.Zero)return;
       starting=true;
@@ -534,7 +590,7 @@ namespace WceQuota {
       // unblurred and reserve the high-intensity reflections for the bevel.
       string tint=light?(open?"2AFFFFFF":"16FFFFFF"):(open?"29000000":"14000000");
       if(finish==4)tint=light?"59FFFFFF":"59303438";
-      if(materialFailed&&finish==4)tint=light?"C2FAFBFC":"C0303438";
+      if(materialFailed&&finish>=3)tint=light?"C2FAFBFC":"C0303438";
       if(finish==1)tint=light?"89FFFFFF":"7204080E";
       if(finish==2)tint=light?(blurred?"6DFFFFFF":"F4FAFBFD"):(blurred?"59090C12":"F41C212C");
       if(SystemParameters.HighContrast)tint=light?"FFFFFFFF":"FF000000";

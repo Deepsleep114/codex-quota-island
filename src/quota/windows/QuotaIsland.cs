@@ -232,7 +232,7 @@ namespace WceQuota {
         },!floating.Checked,localTokens);
         System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(glass);
         if(floating.Checked){
-          glass.Show();
+          glass.SetShown(true);
           State("正在读取额度…","独立玻璃悬浮窗已打开，首次读取可能需要约 1 分钟。");
         }else State("正在连接…","请点击 WCE 按钮左侧的 Tokens 查看额度。");
         hiddenOnce=true;Hide();
