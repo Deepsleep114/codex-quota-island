@@ -145,10 +145,13 @@ export class QuotaHub {
       const duplicate=s.index===1&&s.identity?.known&&this.entries[0].identity?.id===s.identity.id;
       const error=duplicate?'duplicate':s.error;
       const snap=s.snapshot;
+      const labels=snap?snap.groups.map((g,i)=>labelGroup(g.key,i)):[];
+      const labelCounts=new Map();
+      for(const label of labels)labelCounts.set(label,(labelCounts.get(label)||0)+1);
       const groups=!snap||duplicate?[]:snap.groups.map((g,i)=>{
         const blocked=g.blocked||snap.allowed===false;
-        const label=labelGroup(g.key,i);
-        const name=snap.groups.some((other,j)=>j!==i&&labelGroup(other.key,j)===label)?label+' · '+(i+1):label;
+        const label=labels[i];
+        const name=labelCounts.get(label)>1?label+' · '+(i+1):label;
         return {name,blocked,windows:g.windows.map(w=>{
           const live=!error&&usable(w,now);
           const hist=this.journal.view(s.index,s.identity,g,w,now);

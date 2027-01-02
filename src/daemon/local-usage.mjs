@@ -40,7 +40,7 @@ function recordDate(value) {
     month = Number(parts[2]),
     day = Number(parts[3]);
   const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const limit = month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
+  const limit = month === 2 ? (leap ? 29 : 28) : (month === 4 || month === 6 || month === 9 || month === 11) ? 30 : 31;
   if (month < 1 || month > 12 || day < 1 || day > limit) return null;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date : null;
@@ -341,22 +341,20 @@ export function scanInWorker(root, {daysOnly = false, signal} = {}) {
     });
     const stop = () => { void worker.terminate(); };
     signal?.addEventListener('abort', stop, {once:true});
-    const timer = setTimeout(() => {
-      resolve({ error: 'timeout' });
-      void worker.terminate();
-    }, WORKER_TIMEOUT_MS);
-    worker.once('message', (data) => {
-      clearTimeout(timer);
-      resolve(data);
-    });
-    worker.once('error', () => {
-      clearTimeout(timer);
-      resolve({ error: 'read' });
-    });
-    worker.once('exit', () => {
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
       signal?.removeEventListener('abort', stop);
       clearTimeout(timer);
-      resolve({ error: 'read' });
-    });
+      resolve(value);
+    };
+    const timer = setTimeout(() => {
+      done({ error: 'timeout' });
+      void worker.terminate();
+    }, WORKER_TIMEOUT_MS);
+    worker.once('message', (data) => done(data));
+    worker.once('error', () => done({ error: 'read' }));
+    worker.once('exit', () => done({ error: 'read' }));
   });
 }

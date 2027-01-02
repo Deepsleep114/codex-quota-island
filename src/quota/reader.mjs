@@ -105,7 +105,22 @@ export function tokenDays(result) {
   return [...days.keys()].filter(date=>days.get(date)!==null).sort().slice(-3660)
     .map(date=>({date,count:days.get(date)}));
 }
-export const latestTokenDay=result=>tokenDays(result).at(-1)??null;
+export function latestTokenDay(result) {
+  if(!Array.isArray(result?.dailyUsageBuckets)||result.threadUsage)return null;
+  const days=new Map();
+  for(const row of result.dailyUsageBuckets) {
+    const date=row?.startDate,n=row?.tokens;
+    if(typeof date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isSafeInteger(n)||n<0)continue;
+    const t=Date.parse(date+'T00:00:00Z');
+    if(!Number.isFinite(t)||new Date(t).toISOString().slice(0,10)!==date)continue;
+    days.set(date,days.has(date)&&days.get(date)!==n?null:n);
+  }
+  let best=null;
+  for(const [date,count] of days) {
+    if(count!==null && (!best || date>best.date)) best={date,count};
+  }
+  return best;
+}
 
 // Only the dedicated CLI instance speaks here. A request is never selected by
 // the renderer. Commands on the desktop have no route to this stdio pipe.
@@ -238,16 +253,17 @@ async function readOnce({exe,home,signal,timeoutMs,launch=spawn,clock=Date.now,
         child.stdout.on('data',chunk=>{
           if(finished)return;
           buffer+=chunk;
-          let end;
-          while((end=buffer.indexOf('\n'))!==-1){
-            if(end>MAX_LINE)return finish('format');
-            const line=buffer.slice(0,end).trim();
-            buffer=buffer.slice(end+1);
+          let start=0,end;
+          while((end=buffer.indexOf('\n',start))!==-1){
+            if(end-start>MAX_LINE)return finish('format');
+            const line=buffer.slice(start,end).trim();
+            start=end+1;
             if(!line)continue;
             try { receive(JSON.parse(line)); }
             catch(e){ finish(issues.includes(e?.message)?e.message:'format'); }
             if(finished)return;
           }
+          if(start)buffer=buffer.slice(start);
           if(buffer.length>MAX_LINE)finish('format');
         });
         send({method:'initialize',id:0,params:{clientInfo:{name:'wce_quota_island',title:'WCE Quota Island',version:'0.1.0'},

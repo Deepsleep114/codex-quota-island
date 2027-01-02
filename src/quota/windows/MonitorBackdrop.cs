@@ -32,7 +32,7 @@ namespace WceQuota {
     int generation;
     string id;
     bool ready,closed,queued;
-    string curveKey;
+    string curveKey,lastSent;
     object[][] commands;
     internal bool Attached {get;private set;}
     internal MonitorBackdrop(GlassWindow window,Action fail,Action onReady){
@@ -68,7 +68,7 @@ namespace WceQuota {
     }
     internal void Pause(){
       string previous=id;
-      id=null;surface=IntPtr.Zero;Attached=false;safety.Stop();
+      id=null;surface=IntPtr.Zero;lastSent=null;Attached=false;safety.Stop();
       if(closed||previous==null||!ready)return;
       try{child.StandardInput.WriteLine(json.Serialize(new {op="dispose",id=previous}));}
       catch{Fail();}
@@ -146,9 +146,13 @@ namespace WceQuota {
         double radius=(owner.Expanded?28:26)*k;
         string key=w+"-"+h+"-"+radius.ToString("F2",CultureInfo.InvariantCulture);
         if(key!=curveKey){commands=Outline(w,h,radius);curveKey=key;}
+        double opacity=owner.IsVisible?owner.BackdropStrength:0;
+        string sentKey=id+"|"+bounds.left+"|"+bounds.top+"|"+w+"|"+h+"|"+key+"|"+opacity.ToString("F3",CultureInfo.InvariantCulture);
+        if(sentKey==lastSent)return;
+        lastSent=sentKey;
         var update=new {op="update",id=id,hwnd=handle.ToInt64().ToString(CultureInfo.InvariantCulture),
           x=bounds.left,y=bounds.top,width=w,height=h,shapeKey=key,commands=commands,
-          opacity=owner.IsVisible?owner.BackdropStrength:0};
+          opacity=opacity};
         child.StandardInput.WriteLine(json.Serialize(update));child.StandardInput.Flush();
       }catch{Fail();}
     }

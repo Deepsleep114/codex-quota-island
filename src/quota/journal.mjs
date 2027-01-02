@@ -42,6 +42,7 @@ export class Journal {
     this.salt=randomBytes(32).toString('hex');
     this.rows=new Map();
     this.live=new Map();
+    this.keyCache=new Map();
     this.warning='';
     this.dirty=false;
     if (this.keep) this.load(now);
@@ -102,6 +103,7 @@ export class Journal {
   clear() {
     this.rows.clear();
     this.live.clear();
+    this.keyCache.clear();
     this.salt=randomBytes(32).toString('hex');
     this.dirty=false;
     this.warning='';
@@ -109,7 +111,13 @@ export class Journal {
     return !this.warning;
   }
   key(slot,owner,group,w) {
-    return createHmac('sha256',this.salt).update(JSON.stringify([slot,owner,group.key,w.key])).digest('hex');
+    const raw=JSON.stringify([slot,owner,group.key,w.key]);
+    const cached=this.keyCache.get(raw);
+    if(cached)return cached;
+    const digest=createHmac('sha256',this.salt).update(raw).digest('hex');
+    if(this.keyCache.size>512)this.keyCache.clear();
+    this.keyCache.set(raw,digest);
+    return digest;
   }
   pause(slot) { this.live.delete(slot); }
   prune(now) {

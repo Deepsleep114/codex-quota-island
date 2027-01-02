@@ -522,8 +522,28 @@ namespace WceQuota {
     static readonly CultureInfo zh=CultureInfo.GetCultureInfo("zh-CN");
     static readonly FontFamily family=new FontFamily("Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI");
     static readonly FontFamily numbers=new FontFamily("Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI");
+    static readonly Typeface textRegular=new Typeface(family,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal);
+    static readonly Typeface textBold=new Typeface(family,FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal);
+    static readonly Typeface numRegular=new Typeface(numbers,FontStyles.Normal,FontWeights.Normal,FontStretches.Normal);
+    static readonly Typeface numBold=new Typeface(numbers,FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal);
     static readonly Dictionary<string,Brush> palette=new Dictionary<string,Brush>();
+    static readonly Dictionary<string,LinearGradientBrush> gradients=new Dictionary<string,LinearGradientBrush>();
+    static readonly Dictionary<string,Pen> pens=new Dictionary<string,Pen>();
     static readonly Dictionary<string,Geometry> glyphs=new Dictionary<string,Geometry>();
+    static readonly LinearGradientBrush sheenBrush=BuildSheen();
+    static readonly RadialGradientBrush glowStrong=BuildRadial("83FFFFFF","00FFFFFF");
+    static readonly RadialGradientBrush glowSoft=BuildRadial("27FFFFFF","00FFFFFF");
+    static LinearGradientBrush BuildSheen(){
+      var s=new LinearGradientBrush{StartPoint=new Point(.28,0),EndPoint=new Point(.64,1)};
+      s.GradientStops.Add(new GradientStop(C("1AFFFFFF"),0));
+      s.GradientStops.Add(new GradientStop(C("02FFFFFF"),.26));
+      s.GradientStops.Add(new GradientStop(C("00FFFFFF"),.68));
+      s.GradientStops.Add(new GradientStop(C("0DFFFFFF"),1));
+      s.Freeze();return s;
+    }
+    static RadialGradientBrush BuildRadial(string a,string b){
+      var g=new RadialGradientBrush(C(a),C(b));g.Freeze();return g;
+    }
     static Color C(string color){return (Color)ColorConverter.ConvertFromString("#"+color);}
     static Brush B(string color){
       Brush b;
@@ -531,11 +551,23 @@ namespace WceQuota {
       return b;
     }
     static LinearGradientBrush Gradient(string a,string b,double angle){
-      var g=new LinearGradientBrush(C(a),C(b),angle);g.Freeze();return g;
+      string key=a+"|"+b+"|"+angle.ToString(CultureInfo.InvariantCulture);
+      LinearGradientBrush g;
+      if(!gradients.TryGetValue(key,out g)){
+        if(gradients.Count>64)gradients.Clear();
+        g=new LinearGradientBrush(C(a),C(b),angle);g.Freeze();gradients[key]=g;
+      }
+      return g;
     }
     static Pen Stroke(Brush b,double width){
-      var p=new Pen(b,width){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
-      p.Freeze();return p;
+      string key=b.GetHashCode()+"|"+width.ToString(CultureInfo.InvariantCulture);
+      Pen p;
+      if(!pens.TryGetValue(key,out p)){
+        if(pens.Count>128)pens.Clear();
+        p=new Pen(b,width){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round,LineJoin=PenLineJoin.Round};
+        p.Freeze();pens[key]=p;
+      }
+      return p;
     }
     Brush Ink {get{return B(light?"10141B":"FFFFFF");}}
     Brush Soft {get{return B(light?"22282F":"F7F8FA");}}
@@ -549,7 +581,7 @@ namespace WceQuota {
     }
     void Text(string text,double x,double y,double size,Brush brush,bool bold=false,int align=0,double max=0){
       if(String.IsNullOrEmpty(text))return;
-      var tf=new Typeface(size>=19?numbers:family,FontStyles.Normal,bold?FontWeights.SemiBold:FontWeights.Normal,FontStretches.Normal);
+      var tf=size>=19?(bold?numBold:numRegular):(bold?textBold:textRegular);
       var ft=new FormattedText(text,zh,FlowDirection.LeftToRight,tf,size,brush,Scale());
       if(max>0&&ft.Width>max){ft.MaxTextWidth=max;ft.MaxLineCount=1;ft.Trimming=TextTrimming.CharacterEllipsis;}
       double left=x-(align==0?0:align==1?ft.Width/2:ft.Width);
@@ -598,17 +630,11 @@ namespace WceQuota {
         d.DrawImage(lens.Image,new Rect(0,0,w,h));
       d.DrawRoundedRectangle(B(tint),null,bounds,r,r);
       d.PushClip(new RectangleGeometry(bounds,r,r));
-      var sheen=new LinearGradientBrush{StartPoint=new Point(.28,0),EndPoint=new Point(.64,1)};
-      sheen.GradientStops.Add(new GradientStop(C("1AFFFFFF"),0));
-      sheen.GradientStops.Add(new GradientStop(C("02FFFFFF"),.26));
-      sheen.GradientStops.Add(new GradientStop(C("00FFFFFF"),.68));
-      sheen.GradientStops.Add(new GradientStop(C("0DFFFFFF"),1));
-      d.DrawRoundedRectangle(sheen,null,bounds,r,r);
+      d.DrawRoundedRectangle(sheenBrush,null,bounds,r,r);
       if(glint>=0){
-        var glow=new RadialGradientBrush(C("83FFFFFF"),C("00FFFFFF"));
-        d.DrawEllipse(glow,null,new Point(glint,1.2),w*.24,3.2);
-        d.DrawEllipse(new RadialGradientBrush(C("27FFFFFF"),C("00FFFFFF")),null,new Point(glint,0),w*.35,open?53:25);
-        d.DrawEllipse(glow,null,new Point(w-glint,h-1),w*.15,2);
+        d.DrawEllipse(glowStrong,null,new Point(glint,1.2),w*.24,3.2);
+        d.DrawEllipse(glowSoft,null,new Point(glint,0),w*.35,open?53:25);
+        d.DrawEllipse(glowStrong,null,new Point(w-glint,h-1),w*.15,2);
       }
       d.Pop();
       d.DrawImage(rim.Texture(w,h,r,Scale()),new Rect(0,0,w,h));
@@ -759,9 +785,12 @@ namespace WceQuota {
           long[] best=samples[len-1];
           if(inspect>=0){
             long target=begin+(long)(span*inspect);
-            best=samples.OrderBy(a=>Math.Abs(a[0]-target)).First();
-            long d=Math.Abs(best[0]-target);
-            if(d<distance){distance=d;selected=best[0];}
+            long bestDiff=Math.Abs(best[0]-target);
+            for(int j=0;j<len;j++){
+              long diff=Math.Abs(samples[j][0]-target);
+              if(diff<bestDiff){bestDiff=diff;best=samples[j];}
+            }
+            if(bestDiff<distance){distance=bestDiff;selected=best[0];}
           }
           dots.Add(Tuple.Create(best,tone));
         }
